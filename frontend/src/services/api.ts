@@ -1,6 +1,5 @@
 import axios from 'axios';
 import type {
-  User,
   Document,
   TaxUnitHierarchy,
   WorkspaceFile,
@@ -21,28 +20,10 @@ const api = axios.create({
   },
 });
 
-// Add auth token to requests
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
-
 // Normalize error responses to human-readable messages
 api.interceptors.response.use(
   (res) => res,
   (error) => {
-    // Handle 401 Unauthorized - redirect to login
-    if (error.response?.status === 401) {
-      // Clear token and redirect to login
-      localStorage.removeItem('token');
-      localStorage.removeItem('auth-storage');
-      window.location.href = '/login';
-      return Promise.reject(error);
-    }
-
     const data = error?.response?.data;
     const msg =
       data?.message ||
@@ -57,65 +38,6 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
-
-// Auth API
-export const authAPI = {
-  login: async (email: string, password: string) => {
-    const formData = new FormData();
-    formData.append('username', email);
-    formData.append('password', password);
-    
-    try {
-      const response = await api.post('/auth/jwt/login', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      return response.data;
-    } catch (error: any) {
-      // If CORS error, try with credentials in a different way
-      if (error.code === 'ERR_NETWORK' || error.message?.includes('CORS')) {
-        console.log('CORS error detected, trying alternative method');
-        
-        // Use fetch directly with credentials
-        const formDataFetch = new FormData();
-        formDataFetch.append('username', email);
-        formDataFetch.append('password', password);
-        
-        const fetchResponse = await fetch(`${API_BASE_URL}/auth/jwt/login`, {
-          method: 'POST',
-          body: formDataFetch,
-          credentials: 'include',
-          mode: 'cors',
-        });
-        
-        if (fetchResponse.ok) {
-          const data = await fetchResponse.json();
-          console.log('Login successful via fetch:', data);
-          return data;
-        }
-      }
-      throw error;
-    }
-  },
-
-  register: async (email: string, password: string) => {
-    const response = await api.post('/auth/register', { email, password });
-    return response.data;
-  },
-
-  requestVerify: async (email: string) => {
-    const response = await api.post('/auth/request-verify-token', { email });
-    return response.data;
-  },
-
-  logout: async () => {
-    await api.post('/auth/jwt/logout');
-  },
-
-  getMe: async (): Promise<User> => {
-    const response = await api.get('/users/me');
-    return response.data;
-  },
-};
 
 // Documents API
 export const documentsAPI = {

@@ -30,26 +30,26 @@ services:
       - "6379:6379"  # Открыт для локального Backend
     restart: unless-stopped
 
-  # Celery Worker (в Docker), код монтируется из ./backend
-  worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: legal-diff-worker-dev
-    command: celery -A app.worker.celery_app worker --loglevel=info
-    volumes:
-      - ./backend:/app
-    env_file:
-      - ./backend/.env
-    environment:
-      # Переопределяем URL для контейнерной сети
-      - DATABASE_URL=postgresql://legal_diff_user:dev123@db:5432/legal_diff
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
-    depends_on:
-      - db
-      - redis
-    restart: unless-stopped
+  # Celery Worker (запускается локально, не в Docker)
+  # worker:
+  #   build:
+  #     context: ./backend
+  #     dockerfile: Dockerfile
+  #   container_name: legal-diff-worker-dev
+  #   command: celery -A app.worker.celery_app worker --loglevel=info
+  #   volumes:
+  #     - ./backend:/app
+  #   env_file:
+  #     - ./backend/.env
+  #   environment:
+  #     # Переопределяем URL для контейнерной сети
+  #     - DATABASE_URL=postgresql://legal_diff_user:dev123@db:5432/legal_diff
+  #     - CELERY_BROKER_URL=redis://redis:6379/0
+  #     - CELERY_RESULT_BACKEND=redis://redis:6379/0
+  #   depends_on:
+  #     - db
+  #     - redis
+  #   restart: unless-stopped
 
 volumes:
   postgres_dev_data:

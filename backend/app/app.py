@@ -13,8 +13,6 @@ sys.path.append(str(Path(__file__).resolve().parent))
 
 from config import settings
 from database import create_db_and_tables
-from auth import auth_backend, fastapi_users
-from schemas.user import UserRead, UserCreate, UserUpdate
 from api import (
     documents,
     workspace,
@@ -50,33 +48,6 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-)
-
-# Auth routes
-app.include_router(
-    fastapi_users.get_auth_router(auth_backend),
-    prefix="/auth/jwt",
-    tags=["auth"],
-)
-app.include_router(
-    fastapi_users.get_register_router(UserRead, UserCreate),
-    prefix="/auth",
-    tags=["auth"],
-)
-app.include_router(
-    fastapi_users.get_reset_password_router(),
-    prefix="/auth",
-    tags=["auth"],
-)
-app.include_router(
-    fastapi_users.get_verify_router(UserRead),
-    prefix="/auth",
-    tags=["auth"],
-)
-app.include_router(
-    fastapi_users.get_users_router(UserRead, UserUpdate),
-    prefix="/users",
-    tags=["users"],
 )
 
 # API routes
@@ -120,39 +91,20 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     detail = exc.detail
     message = "Произошла ошибка"
 
-    # Heuristics for common registration/auth cases
-    if request.url.path.startswith("/auth") and exc.status_code == 400:
-        if isinstance(detail, str):
-            if "already exists" in detail.lower():
-                message = "Пользователь с таким email уже зарегистрирован"
-            elif "login_bad_credentials" in detail.lower() or "bad credentials" in detail.lower():
-                message = "Неверный email или пароль"
-            elif "invalid password" in detail.lower():
-                message = "Пароль не соответствует требованиям безопасности"
-            else:
-                message = detail
-        else:
-            message = "Некорректные данные для аутентификации/регистрации"
-    else:
-        if isinstance(detail, str):
-            message = detail
+    if isinstance(detail, str):
+        message = detail
 
     return JSONResponse(status_code=exc.status_code, content={"message": message})
 
 
 @app.exception_handler(IntegrityError)
 async def integrity_error_handler(request: Request, exc: IntegrityError):
-    err_str = str(exc.orig) if getattr(exc, "orig", None) else str(exc)
-    if "user" in err_str and ("duplicate" in err_str.lower() or "already exists" in err_str.lower()):
-        return JSONResponse(status_code=400, content={"message": "Пользователь с таким email уже зарегистрирован"})
     return JSONResponse(status_code=400, content={"message": "Нарушение ограничений базы данных"})
 
 
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
     text = str(exc)
-    if "password cannot be longer than 72 bytes" in text:
-        return JSONResponse(status_code=400, content={"message": "Пароль не может быть длиннее 72 символов"})
     return JSONResponse(status_code=400, content={"message": text or "Некорректные данные"})
 
 
