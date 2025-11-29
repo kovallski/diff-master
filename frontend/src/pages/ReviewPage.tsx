@@ -80,7 +80,21 @@ export const ReviewPage = () => {
         const status = await editsAPI.getTaskStatus(taskId);
         setTaskStatus(status.status);
         
-        if (status.status === 'SUCCESS') {
+        // Load targets periodically while task is running to show progress
+        // This allows users to see targets as they are created
+        if (status.status === 'PENDING' || status.status === 'STARTED' || status.status === 'PROCESSING') {
+          // Task is still running, try to load existing targets
+          try {
+            const currentTargets = await editsAPI.getTargets(Number(workspaceFileId));
+            if (currentTargets && currentTargets.length > 0) {
+              setTargets(currentTargets);
+              setIsLoading(false); // Show targets even if task is still running
+            }
+          } catch (targetError) {
+            // Ignore errors when loading targets during task execution
+            console.debug('No targets yet or error loading:', targetError);
+          }
+        } else if (status.status === 'SUCCESS') {
           clearInterval(interval);
           loadTargets();
         } else if (status.status === 'FAILURE') {

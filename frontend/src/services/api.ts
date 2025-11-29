@@ -74,6 +74,11 @@ export const documentsAPI = {
     return response.data;
   },
 
+  getLatest: async (): Promise<Document> => {
+    const response = await api.get('/api/documents/latest');
+    return response.data;
+  },
+
   getStructure: async (id: number): Promise<TaxUnitHierarchy[]> => {
     const response = await api.get(`/api/documents/${id}/structure`);
     return response.data;

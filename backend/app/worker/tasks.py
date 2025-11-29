@@ -582,8 +582,16 @@ def phase1_find_targets(self, workspace_file_id: int, user_id: str):
                 "article": article_num,
                 "tax_unit_id": None
             })
-        
-        session.commit()
+            
+            # Commit after each target to make them visible immediately
+            # This allows frontend to show progress as targets are created
+            try:
+                session.commit()
+                print(f"[Phase1] Committed target for article {article_num}")
+            except Exception as commit_error:
+                print(f"[Phase1] Error committing target for article {article_num}: {commit_error}")
+                session.rollback()
+                raise
         
         print(f"[Phase1] SUCCESS: Created {len(all_created_targets)} targets")
         return {

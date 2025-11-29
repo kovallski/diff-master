@@ -21,7 +21,6 @@ export const DashboardPage = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isUploadingBase, setIsUploadingBase] = useState(false);
   const [isUploadingEdits, setIsUploadingEdits] = useState(false);
-  const [selectedBaseDocumentId, setSelectedBaseDocumentId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -63,21 +62,45 @@ export const DashboardPage = () => {
     }
   };
 
-  const handleUploadEdits = async (file: File) => {
-    if (!selectedBaseDocumentId) {
-      error('Ошибка', 'Выберите базовый документ для применения правок');
-      return;
+  const getLatestBaseDocument = async (): Promise<number | null> => {
+    try {
+      const latestDoc = await documentsAPI.getLatest();
+      return latestDoc.id;
+    } catch (err: any) {
+      if (err?.response?.status === 404) {
+        return null;
+      }
+      throw err;
     }
+  };
 
+  const handleUploadEdits = async (file: File) => {
     setIsUploadingEdits(true);
     try {
-      await workspaceAPI.uploadFile(selectedBaseDocumentId, file);
+      // Автоматически получаем последний загруженный базовый документ
+      const latestDocumentId = await getLatestBaseDocument();
+      
+      if (!latestDocumentId) {
+        error('Ошибка', 'Сначала загрузите базовый документ');
+        return;
+      }
+
+      await workspaceAPI.uploadFile(latestDocumentId, file);
       success('Правки загружены', `Файл "${file.name}" успешно загружен`);
       // Переход на страницу документа для работы с правками
-      navigate(`/document/${selectedBaseDocumentId}`);
+      navigate(`/document/${latestDocumentId}`);
     } catch (err: any) {
       console.error('Edits upload failed:', err);
-      const errorMessage = err?.response?.data?.detail || err?.message || 'Не удалось загрузить файл с правками';
+      let errorMessage = 'Не удалось загрузить файл с правками';
+      
+      if (err?.code === 'ERR_NETWORK' || err?.message === 'Network Error') {
+        errorMessage = 'Не удалось подключиться к серверу. Убедитесь, что бэкенд запущен на http://localhost:8000';
+      } else if (err?.response?.data?.detail) {
+        errorMessage = err.response.data.detail;
+      } else if (err?.message) {
+        errorMessage = err.message;
+      }
+      
       error('Ошибка загрузки', errorMessage);
     } finally {
       setIsUploadingEdits(false);
@@ -174,20 +197,6 @@ export const DashboardPage = () => {
                     onUpload={handleUploadEdits} 
                     isLoading={isUploadingEdits}
                   />
-                  {!selectedBaseDocumentId && documents.length > 0 && (
-                    <div className="mt-4 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
-                      <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                        ⚠️ Выберите базовый документ из списка ниже перед загрузкой правок
-                      </p>
-                    </div>
-                  )}
-                  {!selectedBaseDocumentId && documents.length === 0 && (
-                    <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                      <p className="text-sm text-blue-800 dark:text-blue-200">
-                        ℹ️ Сначала загрузите базовый документ в левом окне
-                      </p>
-                    </div>
-                  )}
                 </CardContent>
               </Card>
             </div>
@@ -231,9 +240,8 @@ export const DashboardPage = () => {
                           </div>
                           <div className="flex gap-2">
                             <button
-                              onClick={async (e) => {
+                              onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedBaseDocumentId(doc.id);
                                 navigate(`/document/${doc.id}`);
                               }}
                               className="p-2 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"

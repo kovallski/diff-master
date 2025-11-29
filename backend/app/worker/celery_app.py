@@ -1,4 +1,5 @@
 from celery import Celery
+import platform
 
 import sys
 from pathlib import Path
@@ -15,6 +16,10 @@ celery_app = Celery(
     include=["worker.tasks"]
 )
 
+# Use 'solo' pool on Windows (prefork doesn't work well on Windows)
+# Use 'prefork' on Linux/Unix for better performance
+worker_pool = 'solo' if platform.system() == 'Windows' else 'prefork'
+
 celery_app.conf.update(
     task_serializer="json",
     accept_content=["json"],
@@ -24,5 +29,7 @@ celery_app.conf.update(
     task_track_started=True,
     task_time_limit=30 * 60,  # 30 minutes
     task_soft_time_limit=25 * 60,  # 25 minutes
+    # Note: worker_pool should be set via --pool flag when starting worker
+    # Use: --pool=solo on Windows, --pool=prefork on Linux
 )
 

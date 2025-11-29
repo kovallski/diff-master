@@ -227,6 +227,49 @@ async def list_documents(
     return document_list
 
 
+@router.get("/documents/latest", response_model=BaseDocumentResponse)
+async def get_latest_document(
+    session: AsyncSession = Depends(get_async_session)
+):
+    """Get the most recently imported base document"""
+    result = await session.execute(
+        select(BaseDocument)
+        .order_by(BaseDocument.imported_at.desc())
+        .limit(1)
+    )
+    document = result.scalar_one_or_none()
+    
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Нет загруженных базовых документов"
+        )
+    
+    # Build structure from articles
+    articles_result = await session.execute(
+        select(Article).where(Article.base_document_id == document.id)
+    )
+    articles = articles_result.scalars().all()
+    
+    structure = {}
+    if articles:
+        for article in articles:
+            structure[article.article_number] = {
+                "title": article.title or "",
+                "content": article.content
+            }
+    
+    document_dict = {
+        "id": document.id,
+        "name": document.name,
+        "source_type": document.source_type,
+        "imported_at": document.imported_at,
+        "structure": structure
+    }
+    
+    return document_dict
+
+
 @router.get("/documents/{document_id}", response_model=BaseDocumentResponse)
 async def get_document(
     document_id: int,
