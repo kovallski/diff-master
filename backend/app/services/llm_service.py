@@ -1,6 +1,6 @@
 from typing import List, Dict, Any, Optional
 from langchain_openai import ChatOpenAI
-from langchain.prompts import ChatPromptTemplate
+from langchain_core.prompts import ChatPromptTemplate
 import json
 import re
 import os
@@ -14,8 +14,6 @@ from pathlib import Path
 
 # Add app directory to path for imports
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-
-load_dotenv("/home/kit/Desktop/Lizon/diff-master/backend/.env")
 
 # Import settings after loading env
 from config import settings

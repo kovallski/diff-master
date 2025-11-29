@@ -263,7 +263,12 @@ export const DocumentPage = () => {
         description="Выберите файл .docx или .txt с правками"
         size="md"
       >
-        <FileUpload onUpload={handleUploadEdits} isLoading={isUploading} />
+        <FileUpload 
+          onUpload={handleUploadEdits} 
+          isLoading={isUploading}
+          title="Базовый документ (оригинал)"
+          description="Загрузите исходную версию документа"
+        />
       </Modal>
     </div>
   );

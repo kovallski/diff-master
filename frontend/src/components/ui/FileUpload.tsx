@@ -9,6 +9,8 @@ interface FileUploadProps {
   accept?: Record<string, string[]>;
   maxSize?: number;
   isLoading?: boolean;
+  title?: string;
+  description?: string;
 }
 
 export const FileUpload = ({
@@ -19,6 +21,8 @@ export const FileUpload = ({
   },
   maxSize = 10 * 1024 * 1024, // 10MB
   isLoading = false,
+  title,
+  description,
 }: FileUploadProps) => {
   const onDrop = useCallback((acceptedFiles: File[]) => {
     if (acceptedFiles.length > 0) {
@@ -37,7 +41,21 @@ export const FileUpload = ({
   const MotionDiv = motion.div as any;
 
   return (
-    <div>
+    <div className="space-y-4">
+      {(title || description) && (
+        <div className="mb-6 pb-4 border-b border-apple-gray-200 dark:border-apple-gray-700">
+          {title && (
+            <h3 className="text-xl font-semibold text-apple-gray-900 dark:text-apple-gray-50 mb-2">
+              {title}
+            </h3>
+          )}
+          {description && (
+            <p className="text-base text-apple-gray-700 dark:text-apple-gray-300">
+              {description}
+            </p>
+          )}
+        </div>
+      )}
       <MotionDiv
         {...getRootProps()}
         whileHover={{ scale: isLoading ? 1 : 1.01 }}

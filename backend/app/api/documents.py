@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from typing import List, Dict
 import uuid
 from pydantic import BaseModel
 
 from database import get_async_session
 from models.document import BaseDocument, Article, Snapshot, AuditLog, AuditAction, ArticleVersion
-from utils.auth_utils import get_user_id
+from utils.auth_utils import get_user_id, ensure_dummy_user
 from schemas.document import BaseDocumentResponse, ArticleResponse, TaxUnitHierarchyResponse
 from services.audit_service import AuditService
 from services.parsing import parse_document_structure, parse_txt_structure, extract_edits_for_review
@@ -46,6 +47,11 @@ async def import_document(
             detail="Only .docx and .txt files are supported"
         )
     
+    # Ensure dummy user exists if auth is disabled
+    from config import settings
+    if settings.DISABLE_AUTH:
+        await ensure_dummy_user(session)
+    
     # Read file content
     content = await file.read()
     source_type = "docx" if file.filename.endswith('.docx') else "txt"
@@ -67,17 +73,43 @@ async def import_document(
     await session.flush()
     
     # Create Article records from structure
+    # Handle duplicate article numbers by keeping only the first occurrence
     if structure:
+        seen_articles = set()
         for article_number, article_data in structure.items():
+            # Skip if we've already seen this article number for this document
+            article_key = (base_doc.id, article_number)
+            if article_key in seen_articles:
+                continue
+            seen_articles.add(article_key)
+            
+            # Ensure content is not None
+            article_content = article_data.get('content', '') or ''
+            if not article_content:
+                article_content = article_data.get('title', '') or ''
+            
             article = Article(
                 base_document_id=base_doc.id,
                 article_number=article_number,
                 title=article_data.get('title'),
-                content=article_data.get('content', '')
+                content=article_content
             )
             session.add(article)
     
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as e:
+        await session.rollback()
+        error_msg = str(e.orig) if hasattr(e, 'orig') else str(e)
+        if 'uq_article_doc_num' in error_msg or 'unique constraint' in error_msg.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Документ содержит дублирующиеся номера статей. Пожалуйста, проверьте документ и убедитесь, что каждая статья имеет уникальный номер."
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Ошибка базы данных при создании статей: {error_msg}"
+        )
     
     # Create initial snapshot
     snapshot = Snapshot(
@@ -90,7 +122,14 @@ async def import_document(
     
     # Create versions for all articles
     if structure:
+        seen_articles = set()
         for article_number, article_data in structure.items():
+            # Skip duplicates
+            article_key = (base_doc.id, article_number)
+            if article_key in seen_articles:
+                continue
+            seen_articles.add(article_key)
+            
             # Get article
             result = await session.execute(
                 select(Article).where(
@@ -101,10 +140,15 @@ async def import_document(
             article = result.scalar_one_or_none()
             
             if article:
+                # Ensure content is not None
+                version_content = article_data.get('content', '') or ''
+                if not version_content:
+                    version_content = article_data.get('title', '') or ''
+                
                 version = ArticleVersion(
                     article_id=article.id,
                     snapshot_id=snapshot.id,
-                    content=article_data.get('content', '')
+                    content=version_content
                 )
                 session.add(version)
     

@@ -11,7 +11,15 @@ import type {
 } from '@/types';
 
 // Single source of truth for API base URL
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+// In development, use relative path to leverage Vite proxy
+// In production, use VITE_API_URL or default to localhost:8000
+const API_BASE_URL = import.meta.env.VITE_API_URL || 
+  (import.meta.env.DEV ? '' : 'http://localhost:8000');
+
+// Log API configuration for debugging
+if (import.meta.env.DEV) {
+  console.log('API Base URL:', API_BASE_URL || '(using Vite proxy)');
+}
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -24,6 +32,12 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res,
   (error) => {
+    // Handle network errors
+    if (error?.code === 'ERR_NETWORK' || error?.message === 'Network Error') {
+      error.normalizedMessage = 'Не удалось подключиться к серверу. Убедитесь, что бэкенд запущен на http://localhost:8000';
+      return Promise.reject(error);
+    }
+    
     const data = error?.response?.data;
     const msg =
       data?.message ||

@@ -103,6 +103,8 @@ export const EditsPage: React.FC = () => {
         <FileUpload
           onUpload={handleFileUpload}
           isLoading={isUploading}
+          title="Документ с правками"
+          description="Загрузите версию с изменениями для сравнения"
         />
         
         {isUploading && (
