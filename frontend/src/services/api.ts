@@ -178,9 +178,10 @@ export const editsAPI = {
     return response.data;
   },
 
-  startPhase2: async (workspaceFileId: number) => {
+  startPhase2: async (workspaceFileId: number, forceReapply: boolean = false) => {
     const response = await api.post('/api/edits/apply/phase2', {
       workspace_file_id: workspaceFileId,
+      force_reapply: forceReapply,
     });
     return response.data;
   },

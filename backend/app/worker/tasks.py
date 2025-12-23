@@ -520,17 +520,99 @@ def phase1_find_targets(self, workspace_file_id: int, user_id: str):
         # Process each article
         all_created_targets = []
         
-        for article_num, article_content in parsed_edits.items():
+        # Используем новый парсер для извлечения структурированных инструкций
+        from services.edit_parser import EditParser
+        parser = EditParser()
+        
+        try:
+            structured_instructions = parser.parse_edits_from_text(workspace_file.raw_payload_text)
+            print(f"[Phase1] Парсер извлек {len(structured_instructions)} инструкций")
+        except Exception as parse_error:
+            print(f"[Phase1] ОШИБКА парсера: {parse_error}")
+            import traceback
+            traceback.print_exc()
+            # Если парсер не работает, используем только LLM результат
+            structured_instructions = []
+        
+        # Группируем инструкции по статьям и сортируем по order_index
+        instructions_by_article = {}
+        for instruction in structured_instructions:
+            try:
+                article_num = instruction.article_number
+                if article_num not in instructions_by_article:
+                    instructions_by_article[article_num] = []
+                instructions_by_article[article_num].append(instruction)
+            except Exception as e:
+                print(f"[Phase1] ОШИБКА обработки инструкции: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+        
+        # Сортируем инструкции внутри каждой статьи по order_index
+        for article_num in instructions_by_article:
+            instructions_by_article[article_num].sort(key=lambda x: x.order_index)
+        
+        # Обрабатываем статьи в порядке их появления в законе
+        sorted_articles = sorted(instructions_by_article.keys(), 
+                                 key=lambda x: (float(x) if x.replace('.', '').isdigit() else 999))
+        
+        # Если парсер не нашел инструкций, используем только LLM результат
+        if not instructions_by_article and parsed_edits:
+            print(f"[Phase1] Парсер не нашел инструкций, используем только LLM результат")
+            # Создаем инструкции из LLM результата
+            for article_num, article_text in parsed_edits.items():
+                if article_num == "unknown":
+                    continue
+                instructions_by_article[article_num] = [article_text]  # Используем текст как есть
+            sorted_articles = sorted(instructions_by_article.keys(), 
+                                   key=lambda x: (float(x) if x.replace('.', '').isdigit() else 999))
+        
+        for article_num in sorted_articles:
             if article_num == "unknown":
                 continue
+            
+            instructions = instructions_by_article[article_num]
+            print(f"[Phase1] Processing article {article_num} with {len(instructions)} instructions")
+            
+            # Проверяем тип инструкций
+            if instructions and isinstance(instructions[0], str):
+                # Это текст из LLM, а не объекты EditInstruction
+                print(f"[Phase1] Инструкции для статьи {article_num} - это строки из LLM")
+                # Создаем простой EditTarget с текстом из LLM
+                article = article_map.get(article_num)
+                article_id = article.id if article else None
+                target_status = EditJobStatus.pending if article_id else EditJobStatus.review
                 
-            print(f"[Phase1] Processing article {article_num}")
+                article_content = "\n".join(instructions) if isinstance(instructions, list) else instructions[0]
+                
+                edit_target = EditTarget(
+                    user_id=user_uuid,
+                    workspace_file_id=workspace_file_id,
+                    status=target_status,
+                    instruction_text=article_content,
+                    article_id=article_id,
+                    conflicts_json={
+                        "article": article_num,
+                        "source": "llm_only",
+                        "content_length": len(article_content)
+                    }
+                )
+                session.add(edit_target)
+                all_created_targets.append({
+                    "instruction": article_content,
+                    "article": article_num,
+                    "tax_unit_id": None
+                })
+                try:
+                    session.commit()
+                    print(f"[Phase1] Committed target for article {article_num} (LLM only)")
+                except Exception as commit_error:
+                    print(f"[Phase1] Error committing target for article {article_num}: {commit_error}")
+                    session.rollback()
+                    raise
+                continue
             
             # Проверить, не создана ли уже задача для этой статьи
-            # 1) Если нашли article_id – считаем уникальным по (user, workspace_file, article_id)
-            # 2) Если article_id нет – по текстовому номеру статьи в conflicts_json['article']
-            existing_target = None
-            # Найдём article_id заранее для корректной проверки
             article = article_map.get(article_num)
             article_id = article.id if article else None
 
@@ -550,16 +632,48 @@ def phase1_find_targets(self, workspace_file_id: int, user_id: str):
                 ).first()
             
             if existing_target:
-                print(f"[Phase1] Target for article {article_num} already exists (instruction_text match), skipping")
+                print(f"[Phase1] Target for article {article_num} already exists, skipping")
                 continue
-            
-            # Find article by number (already resolved above)
             
             print(f"[Phase1] Article {article_num}: {'found' if article else 'NOT FOUND'}")
             
             # If article is found, status should be pending (ready to apply)
             # If article is NOT found, status should be review (needs manual confirmation)
             target_status = EditJobStatus.pending if article_id else EditJobStatus.review
+            
+            # Объединяем все инструкции для статьи в один текст
+            # Форматируем инструкции с полными текстами
+            instruction_texts = []
+            for instruction in instructions:
+                try:
+                    # Проверяем, что instruction - это объект EditInstruction
+                    if not hasattr(instruction, 'article_number'):
+                        print(f"[Phase1] WARNING: instruction не является EditInstruction: {type(instruction)}")
+                        # Если это строка, используем её как есть
+                        if isinstance(instruction, str):
+                            instruction_texts.append(instruction)
+                            continue
+                        else:
+                            print(f"[Phase1] Пропускаем невалидную инструкцию")
+                            continue
+                    
+                    formatted = parser.format_instruction_text(instruction)
+                    instruction_texts.append(formatted)
+                except Exception as format_error:
+                    print(f"[Phase1] ОШИБКА форматирования инструкции: {format_error}")
+                    import traceback
+                    traceback.print_exc()
+                    # Используем raw_instruction как fallback
+                    if hasattr(instruction, 'raw_instruction'):
+                        instruction_texts.append(instruction.raw_instruction)
+                    else:
+                        instruction_texts.append(str(instruction))
+            
+            if not instruction_texts:
+                print(f"[Phase1] WARNING: Нет инструкций для статьи {article_num}")
+                continue
+            
+            article_content = "\n".join(instruction_texts)
             
             # Create edit target for this article
             edit_target = EditTarget(
@@ -570,10 +684,25 @@ def phase1_find_targets(self, workspace_file_id: int, user_id: str):
                 article_id=article_id,
                 conflicts_json={
                     "article": article_num,
-                    "source": "llm_structured_parsing",
+                    "source": "improved_parser",
                     "content_length": len(article_content),
                     "structured_format": True,
-                    "auto_confirmed": article_id is not None
+                    "auto_confirmed": article_id is not None,
+                    "instructions_count": len(instructions),
+                    "instructions": [
+                        {
+                            "order_index": getattr(inst, 'order_index', None),
+                            "article_reference": getattr(inst, 'article_reference', ''),
+                            "change_type": getattr(inst, 'change_type', 'изменение'),
+                            "effective_date": getattr(inst, 'effective_date', None),
+                            "point_number": getattr(inst, 'point_number', None),
+                            "subpoint": getattr(inst, 'subpoint', None),
+                            "old_text": getattr(inst, 'old_text', None),  # Сохраняем полный текст ДО
+                            "new_text": getattr(inst, 'new_text', None),  # Сохраняем полный текст ПОСЛЕ
+                            "raw_instruction": getattr(inst, 'raw_instruction', '')  # Оригинальная инструкция
+                        }
+                        for inst in instructions if hasattr(inst, 'order_index')
+                    ]
                 }
             )
             session.add(edit_target)
@@ -606,15 +735,20 @@ def phase1_find_targets(self, workspace_file_id: int, user_id: str):
         session.rollback()
         print(f"[Phase1] EXCEPTION: {type(e).__name__}: {e}")
         import traceback
-        traceback.print_exc()
-        return {"error": str(e)}
+        error_trace = traceback.format_exc()
+        print(f"[Phase1] Full traceback:\n{error_trace}")
+        # Проверяем, является ли это ошибкой распаковки
+        if "not enough values to unpack" in str(e):
+            print(f"[Phase1] КРИТИЧЕСКАЯ ОШИБКА: Распаковка значений!")
+            print(f"[Phase1] Проверьте логи выше для деталей")
+        return {"error": str(e), "traceback": error_trace}
     
     finally:
         session.close()
 
 
 @celery_app.task(base=DatabaseTask, bind=True)
-def phase2_apply_edits(self, workspace_file_id: int, user_id: str):
+def phase2_apply_edits(self, workspace_file_id: int, user_id: str, force_reapply: bool = False):
     """
     FR-4 Phase 2: Apply edits to confirmed targets
     
@@ -623,6 +757,9 @@ def phase2_apply_edits(self, workspace_file_id: int, user_id: str):
        - Get before_text from tax_unit's current version
        - Use LLM to apply instruction
        - Create PatchedFragment with before/after
+    
+    Args:
+        force_reapply: If True, delete existing fragments and re-apply edits
     """
     session = self.session
     user_uuid = uuid.UUID(user_id)
@@ -664,8 +801,14 @@ def phase2_apply_edits(self, workspace_file_id: int, user_id: str):
             ).first()
             
             if existing_fragment:
-                print(f"[Phase2] Fragment for target {target.id} already exists, skipping")
-                continue
+                if force_reapply:
+                    # Delete existing fragment to re-apply with new logic
+                    print(f"[Phase2] Deleting existing fragment for target {target.id} (force_reapply=True)")
+                    session.delete(existing_fragment)
+                    session.flush()  # Flush to ensure deletion before creating new fragment
+                else:
+                    print(f"[Phase2] Fragment for target {target.id} already exists, skipping")
+                    continue
             
             # Get article
             article = session.query(Article).filter(
@@ -691,7 +834,17 @@ def phase2_apply_edits(self, workspace_file_id: int, user_id: str):
             if "[ОШИБКА:" in after_text:
                 change_type = ChangeType.modified  # Still mark as modified but with error
             
-            # Create PatchedFragment
+            # Извлекаем метаданные из conflicts_json
+            metadata = target.conflicts_json or {}
+            instructions_meta = metadata.get("instructions", [])
+            
+            # Находим соответствующую инструкцию по order_index (если есть)
+            instruction_meta = None
+            if instructions_meta:
+                # Берем первую инструкцию для этого target (можно улучшить сопоставление)
+                instruction_meta = instructions_meta[0] if instructions_meta else None
+            
+            # Create PatchedFragment с расширенными метаданными
             patched_fragment = PatchedFragment(
                 user_id=user_uuid,
                 edit_target_id=target.id,
@@ -701,7 +854,13 @@ def phase2_apply_edits(self, workspace_file_id: int, user_id: str):
                 change_type=change_type,
                 metadata_json={
                     "instruction": target.instruction_text,
-                    "has_error": "[ОШИБКА:" in after_text
+                    "has_error": "[ОШИБКА:" in after_text,
+                    "order_index": instruction_meta.get("order_index") if instruction_meta else None,
+                    "article_reference": instruction_meta.get("article_reference") if instruction_meta else None,
+                    "change_type_detailed": instruction_meta.get("change_type") if instruction_meta else None,
+                    "effective_date": instruction_meta.get("effective_date") if instruction_meta else None,
+                    "point_number": instruction_meta.get("point_number") if instruction_meta else None,
+                    "subpoint": instruction_meta.get("subpoint") if instruction_meta else None
                 }
             )
             session.add(patched_fragment)

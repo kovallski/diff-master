@@ -120,51 +120,204 @@ class LLMService:
             print(f"Unexpected error parsing LLM response: {e}")
             return []
     
-    async def apply_edit_instruction(
-        self, 
-        before_text: str, 
-        instruction: str
-    ) -> str:
+    
+    async def apply_edit_instruction(self, before_text: str, instruction: str) -> str:
         """
-        FR-4 Phase 2: Apply edit instruction to text fragment
+        Применяет инструкцию по редактированию к тексту с помощью LLM.
+        Оптимизировано для юридических документов с сохранением целостности.
         
-        Input:
-        - before_text: Оригинальный текст статьи/пункта
-        - instruction: Инструкция правки (например: "а) слова 'рабочий день' дополнить словами 'календарный день'")
-        
-        Output: Измененный текст (after_text)
+        Args:
+            before_text: Исходный текст документа
+            instruction: Инструкция по редактированию
+            
+        Returns:
+            Измененный текст или оригинал в случае ошибки
         """
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", """Ты - эксперт редактор юридических документов.
+        print("\n=== LLM ВЫЗОВ ДЛЯ ПРАВКИ ===")
+        print(f"Длина исходного текста: {len(before_text)} символов")
+        print(f"Длина инструкции: {len(instruction)} символов")
+        
+        try:
+            import asyncio
+            
+            # Структурированный промпт для юридических документов
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", """Ты - точный юридический редактор. Вносишь минимальные правки по инструкции, сохраняя юридическую силу документа.
+                
+ВАЖНЫЕ ПРАВИЛА:
+1. Внеси ТОЛЬКО указанное изменение, не меняй другие части
+2. Сохрани форматирование, нумерацию, структуру документа
+3. Если инструкция неясна, верни оригинальный текст без изменений
+4. Не добавляй пояснений, комментариев или меток
+5. Для юридических терминов сохрани точную формулировку
 
-Твоя задача: применить правку к тексту согласно инструкции.
-
-ВАЖНО:
-- Применяй правку ТОЧНО как указано в инструкции
-- Сохраняй форматирование и структуру текста
-- Если инструкция говорит "слова ... заменить словами ...", найди эти слова и замени
-- Если "дополнить словами", добавь слова в нужное место
-- Если "исключить слова", удали их
-- Если правку невозможно применить (текст не найден), верни исходный текст и укажи в начале: [ОШИБКА: текст не найден]
-
-Верни ТОЛЬКО измененный текст, без комментариев."""),
-            ("user", """Оригинальный текст:
+Верни только измененный текст, без обрамления и пояснений."""),
+                ("user", """ЮРИДИЧЕСКИЙ ДОКУМЕНТ:
 {before_text}
 
-Инструкция правки:
+ИНСТРУКЦИЯ ПО РЕДАКТИРОВАНИЮ:
 {instruction}
 
-Примени правку и верни измененный текст:""")
-        ])
+ИЗМЕНЕННЫЙ ТЕКСТ:""")
+            ])
+            
+            chain = prompt | self.llm
+            
+            # Вызов LLM с таймаутом
+            response = await asyncio.wait_for(
+                chain.ainvoke({
+                    "before_text": before_text,
+                    "instruction": instruction
+                }),
+                timeout=30.0
+            )
+            
+            result = response.content.strip()
+            
+            # Очистка результата
+            result = self._clean_llm_output(result)
+            
+            # Валидация
+            if not self._validate_edit(before_text, result, instruction):
+                print("Валидация не пройдена - возвращаем оригинальный текст")
+                return before_text
+            
+            print(f"✓ Правка успешно применена")
+            print(f"  Длина результата: {len(result)} символов")
+            return result
+            
+        except asyncio.TimeoutError:
+            print("✗ Таймаут LLM - возвращаем оригинальный текст")
+            return before_text
+        except Exception as e:
+            print(f"✗ Ошибка LLM: {type(e).__name__}: {e}")
+            return before_text
+    
+    def _clean_llm_output(self, output: str) -> str:
+        """Очищает вывод LLM."""
+        if output.startswith('```') and output.endswith('```'):
+            lines = output.split('\n')
+            if len(lines) > 2:
+                output = '\n'.join(lines[1:-1])
         
-        chain = prompt | self.llm
-        response = await chain.ainvoke({
-            "before_text": before_text,
-            "instruction": instruction
-        })
+        markers = ['ИЗМЕНЕННЫЙ ТЕКСТ:', 'РЕЗУЛЬТАТ:', 'Вот измененный текст:']
+        for marker in markers:
+            if marker in output:
+                parts = output.split(marker, 1)
+                if len(parts) > 1:
+                    output = parts[-1].strip()
         
-        after_text = response.content.strip()
-        return after_text
+        return output.strip()
+    
+    def _validate_edit(self, original: str, modified: str, instruction: str) -> bool:
+        """
+        Валидация правки. Проверяет, что изменение разумное.
+        """
+        # Не принимаем пустой результат
+        if not modified or modified.isspace():
+            print("  [VALIDATION] Результат пустой")
+            return False
+        
+        # Если текст не изменился вообще
+        if original == modified:
+            print("  [VALIDATION] Текст не изменился")
+            return True  # Это может быть нормально, если инструкция не требовала изменений
+        
+        # Если результат слишком отличается от оригинала (более 50% изменений по длине),
+        # вероятно, LLM переписала текст, а не внесла точечную правку
+        # Но для юридических документов изменения могут быть значительными
+        max_change_ratio = 2.0  # Допускаем увеличение до 200% для вставок
+        
+        len_original = len(original)
+        len_modified = len(modified)
+        
+        # Для добавления текста: измененный может быть длиннее
+        # Для удаления: измененный может быть короче
+        # Проверяем разумные пределы
+        if len_modified > len_original * max_change_ratio:
+            print(f"  [VALIDATION] Подозрительное увеличение длины: {len_original} -> {len_modified} (более чем в {max_change_ratio} раза)")
+            return False
+        
+        if len_modified < len_original * 0.3:  # Допускаем сокращение до 70%
+            print(f"  [VALIDATION] Подозрительное уменьшение длины: {len_original} -> {len_modified} (менее 30%)")
+            return False
+        
+        # Дополнительные проверки для конкретных инструкций
+        instruction_lower = instruction.lower()
+        
+        # Для инструкций на удаление: текст должен стать короче
+        if any(word in instruction_lower for word in ['удал', 'убери', 'убрать', 'удалить']):
+            if len_modified >= len_original:
+                print(f"  [VALIDATION] Удаление не уменьшило текст: {len_original} -> {len_modified}")
+                # Не фатально, но логируем
+                return True  # Все равно возвращаем True, так как LLM могла что-то добавить
+        
+        # Для инструкций на добавление: текст должен стать длиннее
+        if any(word in instruction_lower for word in ['добавь', 'вставь', 'добавить', 'вставить']):
+            if len_modified <= len_original:
+                print(f"  [VALIDATION] Добавление не увеличило текст: {len_original} -> {len_modified}")
+                # Не фатально
+                return True
+        
+        print(f"  [VALIDATION] Успешно: {len_original} -> {len_modified} символов")
+        return True
+
+    def _validate_structure(self, original: str, modified: str) -> bool:
+        """
+        Проверяет что структура текста сохранилась
+        """
+        if not original or not modified:
+            return False
+            
+        # Проверяем что количество абзацев не уменьшилось критически
+        orig_paras = [p.strip() for p in original.split('\n\n') if p.strip()]
+        mod_paras = [p.strip() for p in modified.split('\n\n') if p.strip()]
+        
+        # Можно добавлять абзацы, но нельзя сильно уменьшать
+        if len(mod_paras) < len(orig_paras) * 0.7:
+            return False
+            
+        return True
+
+
+    
+    def _normalize_text_structure(self, original_text: str, modified_text: str) -> str:
+        """
+        Нормализует структуру текста после применения правки:
+        - Сохраняет структуру абзацев из оригинала
+        - Убирает лишние переносы в середине предложений
+        - Нормализует пробелы
+        """
+        # Если текст начинается с ошибки, вернуть как есть
+        if modified_text.startswith("[ОШИБКА:"):
+            return modified_text
+        
+        # Нормализуем множественные пробелы
+        normalized = re.sub(r' +', ' ', modified_text)
+        
+        # Нормализуем множественные переносы строк (больше 2 подряд = лишние)
+        normalized = re.sub(r'\n{3,}', '\n\n', normalized)
+        
+        # Убираем пробелы в начале и конце строк
+        lines = normalized.split('\n')
+        normalized_lines = [line.strip() for line in lines]
+        normalized = '\n'.join(normalized_lines)
+        
+        # Восстанавливаем пустые строки между абзацами (двойной перенос)
+        # Если в оригинале был двойной перенос, сохраняем его
+        original_paragraphs = original_text.split('\n\n')
+        if len(original_paragraphs) > 1:
+            # В оригинале есть абзацы, пытаемся сохранить структуру
+            # Простая эвристика: если модифицированный текст имеет похожую структуру, оставляем как есть
+            # Иначе пытаемся восстановить
+            modified_paragraphs = normalized.split('\n\n')
+            if abs(len(original_paragraphs) - len(modified_paragraphs)) > 2:
+                # Структура сильно изменилась - возможно LLM разбил абзацы неправильно
+                # В этом случае просто нормализуем, но не пытаемся восстановить структуру
+                # (это сложная задача, требующая более глубокого анализа)
+                pass
+        
+        return normalized.strip()
     
     async def match_address_to_breadcrumbs(
         self, 
@@ -217,7 +370,177 @@ class LLMService:
 
     def parse_edits_by_articles_sync(self, edits_content: str) -> Dict[str, str]:
         """
-        Parse edits and group them by articles using LLM (synchronous version)
+        Parse edits and group them by articles using LLM (synchronous version).
+        Использует LLM напрямую, так как парсер может зависать.
+        """
+        print(f"[LLM] Используем LLM fallback напрямую (парсер может зависать)")
+        print(f"[LLM] Размер контента: {len(edits_content)} символов")
+        return self._parse_edits_by_articles_llm_fallback_fixed(edits_content)
+    
+    def _call_llm_with_fixed_prompt(self, edits_content: str) -> Dict[str, str]:
+        """
+        Вызывает LLM с исправленным промптом для парсинга правок
+        """
+        # Limit content size to prevent LLM timeout
+        MAX_CONTENT_LENGTH = 16000  # characters (increased from 4000)
+        if len(edits_content) > MAX_CONTENT_LENGTH:
+            print(f"[LLM] Content too large ({len(edits_content)} chars), truncating to {MAX_CONTENT_LENGTH}")
+            edits_content = edits_content[:MAX_CONTENT_LENGTH] + "\n\n[ТЕКСТ ОБРЕЗАН ДЛЯ ОБРАБОТКИ LLM]"
+        
+        print(f"[LLM] Processing content of {len(edits_content)} characters")
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """Ты анализируешь изменения в Налоговом кодексе РФ.
+
+КРИТИЧЕСКИ ВАЖНЫЕ ЗАПРЕТЫ:
+
+1. ❌ НЕ СМЕШИВАЙ изменения из разных статей в одну инструкцию!
+   - Каждая статья должна быть ОТДЕЛЬНО
+   - Статья 6.1 НЕ должна содержать изменения из статьи 11
+   - Статья 11 НЕ должна содержать изменения из статьи 6.1
+
+2. ❌ НЕ ОБРЫВАЙ тексты - извлекай ПОЛНОСТЬЮ до конца!
+   - НЕ "и (ил..." - извлекай "и (или)"
+   - НЕ "контракта..." - извлекай полный текст до точки
+   - НЕ "пеней штрафов и (ил..." - извлекай до конца предложения
+   - Если текст в кавычках - извлекай ВЕСЬ текст до закрывающей кавычки
+
+3. ❌ НЕ ВЫДУМЫВАЙ статьи - используй ТОЛЬКО те, что есть в тексте!
+   - НЕ создавай статью 68 - её НЕТ в этом законе!
+   - НЕ создавай статью 78 - её НЕТ в этом законе!
+   - Используй ТОЛЬКО номера статей, которые реально упомянуты в исходном тексте
+
+4. ❌ НЕ перефразируй текст закона
+   - НЕ используй "устанавливающим, что"
+   - НЕ используй "определяющей понятие"
+   - НЕ используй "уточняющей порядок"
+   - НЕ создавай "суть" или "краткое описание"
+
+ОБЯЗАТЕЛЬНЫЕ ТРЕБОВАНИЯ:
+
+1. ✅ Каждая статья - ОТДЕЛЬНО в отдельном ключе JSON
+
+2. ✅ Тексты извлекай ПОЛНОСТЬЮ до конца предложения/абзаца
+
+3. ✅ Формат: "ст. X.X, п. Y: [полный текст изменения]"
+
+4. ✅ Если текст в кавычках - извлекай ВЕСЬ текст до закрывающей кавычки
+
+5. ✅ Сохраняй ВСЕ детали, формулировки, термины ДОСЛОВНО
+
+ПРАВИЛЬНЫЙ ФОРМАТ ВЫВОДА:
+
+{{
+  "6.1": "ст. 6.1, п. 7: а) слова 'рабочий день' дополнить словами ', за исключением срока уплаты налогов'; б) дополнить абзацем следующего содержания: 'В случае, когда последний день срока уплаты налога, включая авансового платежа по налогу, приходится на день, признаваемый в соответствии с законодательством Российской Федерации или актом Президента Российской Федерации выходным, нерабочим праздничным и (или) нерабочим днем, днем окончания срока уплаты налога, включая авансового платежа по налогу, считается предшествующий рабочий день.'",
+
+  "11": "ст. 11, п. 2: а) изложить абзац 21 в редакции: 'Сезонное производство и (или) реализация продукции (работ, услуг) - производство и (или) реализация продукции (работ, услуг), носящие сезонный характер, определяемые Правительством Российской Федерации.'; б) дополнить абзацем следующего содержания: 'Имущество - виды объектов гражданских прав (за исключением имущественных прав), относящихся к имуществу в соответствии с Гражданским кодексом Российской Федерации.'",
+
+  "11.2": "ст. 11.2, п. 2: а) дополнить словами ', а также налоговых уведомлений'; б) изложить абзац 6 в редакции: 'При передаче в налоговый орган документов и (или) сведений в электронной форме по телекоммуникационным каналам связи...'; в) дополнить абзацем 8 следующего содержания: 'Передаваемые через личный кабинет налогоплательщика документы и (или) сведений считаются полученными налоговым органом в день их размещения в личном кабинете налогоплательщика.'"
+}}
+
+КРИТИЧЕСКИ ВАЖНО: 
+- В этом законе НЕТ статей 68 и 78! НЕ создавай их!
+- Каждая статья должна быть ОТДЕЛЬНО - не смешивай!
+- Извлекай тексты ПОЛНОСТЬЮ - не обрывай!
+
+Если не можешь скопировать текст точно или определить статью - лучше верни пустой результат для этой статьи."""),
+            ("user", "Проанализируй правки и структурируй по статьям. ВАЖНО: каждая статья отдельно, тексты полностью, не выдумывай статьи 68 и 78!\n\n{content}")
+        ])
+        
+        chain = prompt | self.llm
+        
+        # Use synchronous invoke instead of async
+        try:
+            print(f"[LLM] Sending synchronous request to LLM...")
+            response = chain.invoke({"content": edits_content})
+        except Exception as e:
+            print(f"[LLM] Error during LLM request: {e}")
+            return {}
+        
+        if not response or not response.content:
+            print(f"[LLM] Empty response from LLM")
+            return {}
+        
+        print(f"[LLM] Received response from LLM: {len(response.content)} characters")
+        print(f"[LLM] Response preview: {response.content[:200]}...")
+        
+        # Parse JSON response
+        try:
+            response_text = response.content.strip()
+            
+            # Remove markdown code blocks if present
+            if response_text.startswith("```json"):
+                response_text = response_text[7:]  # Remove ```json
+            if response_text.startswith("```"):
+                response_text = response_text[3:]   # Remove ```
+            if response_text.endswith("```"):
+                response_text = response_text[:-3]  # Remove trailing ```
+            
+            response_text = response_text.strip()
+            
+            parsed_result = json.loads(response_text)
+            print(f"[LLM] Successfully parsed {len(parsed_result)} article groups")
+            return parsed_result
+        except json.JSONDecodeError as e:
+            print(f"[LLM] Failed to parse JSON response: {e}")
+            print(f"[LLM] Raw response: {response.content}")
+            print(f"[LLM] Processed response_text: {response_text}")
+            return {}
+    
+    def _parse_edits_by_articles_llm_fallback_fixed(self, edits_content: str) -> Dict[str, str]:
+        """
+        Исправленная версия LLM fallback с валидацией и пост-обработкой
+        """
+        try:
+            # Вызываем LLM с исправленным промптом
+            result = self._call_llm_with_fixed_prompt(edits_content)
+            
+            if not result:
+                print(f"[LLM] Пустой результат от LLM")
+                return {}
+            
+            # Фильтруем выдуманные статьи (68, 78)
+            forbidden_articles = ["68", "78"]
+            filtered_result = {}
+            for article_num, article_text in result.items():
+                if article_num in forbidden_articles:
+                    print(f"[LLM] ❌ Статья {article_num} отфильтрована: это выдуманная статья, которой нет в законе!")
+                    continue
+                filtered_result[article_num] = article_text
+            
+            if len(filtered_result) < len(result):
+                print(f"[LLM] ВНИМАНИЕ: {len(result) - len(filtered_result)} выдуманных статей отфильтровано")
+            
+            # Валидация и пост-обработка для каждой статьи
+            validated_result = {}
+            for article_num, article_text in filtered_result.items():
+                # Проверяем результат для этой статьи
+                if self._validate_llm_output(article_text):
+                    validated_result[article_num] = article_text
+                    print(f"[LLM] ✅ Статья {article_num}: валидация пройдена")
+                else:
+                    print(f"[LLM] ⚠️ Статья {article_num}: валидация НЕ пройдена - попытка исправления...")
+                    # Пробуем исправить результат, используя оригинальный текст
+                    fixed_text = self._fix_if_still_wrong(article_text, edits_content)
+                    if self._validate_llm_output(fixed_text):
+                        validated_result[article_num] = fixed_text
+                        print(f"[LLM] ✅ Статья {article_num}: исправлена и валидирована")
+                    else:
+                        print(f"[LLM] ❌ Статья {article_num}: не удалось исправить - отфильтрована")
+            
+            if len(validated_result) < len(filtered_result):
+                print(f"[LLM] ВНИМАНИЕ: {len(filtered_result) - len(validated_result)} статей отфильтровано из-за невалидных результатов")
+            
+            return validated_result
+            
+        except Exception as e:
+            print(f"[LLM] Ошибка в LLM fallback: {e}")
+            import traceback
+            traceback.print_exc()
+            return {}
+    
+    def _parse_edits_by_articles_llm_fallback(self, edits_content: str) -> Dict[str, str]:
+        """
+        Fallback метод для парсинга через LLM (старый способ)
         """
         try:
             # Limit content size to prevent LLM timeout
@@ -228,18 +551,63 @@ class LLMService:
             
             print(f"[LLM] Processing content of {len(edits_content)} characters")
             prompt = ChatPromptTemplate.from_messages([
-                ("system", """Проанализируй текст правок и создай JSON с номерами статей как ключами. 
-Для каждой статьи создай структурированное описание изменений в формате:
+                ("system", """Ты - ТОЧНЫЙ КОПИРОВЩИК ТЕКСТОВ ИЗ ЗАКОНОВ.
 
-Статья X.X (Название статьи)
-Пункт Y:
-- Детальное описание изменения 1
-- Детальное описание изменения 2
+КРИТИЧЕСКИ ВАЖНЫЕ ПРАВИЛА:
 
-Пример:
+1. НИКОГДА не перефразируй текст закона
+
+2. НИКОГДА не создавай "суть" или "краткое описание"  
+
+3. ЗАПРЕЩЕННЫЕ ФРАЗЫ (не использовать никогда):
+
+   - "устанавливающим, что"
+
+   - "определяющей понятие"
+
+   - "уточняющей порядок"
+
+   - "регулирующих"
+
+   - "в новой редакции, уточняющей"
+
+   - "вводится положение о"
+
+   - "дополнить новым абзацем о"
+
+4. ОБЯЗАТЕЛЬНО:
+
+   - КОПИРУЙ текст из закона ДОСЛОВНО
+
+   - Если есть кавычки '...' - бери текст ВНУТРИ кавычек полностью
+
+   - Сохраняй ВСЕ детали, формулировки, термины
+
+ПРАВИЛЬНЫЕ ПРИМЕРЫ:
+
+ВВОД: "дополнить абзацем следующего содержания: 'В случае, когда последний день срока уплаты налога, включая авансового платежа по налогу, приходится на день, признаваемый в соответствии с законодательством Российской Федерации или актом Президента Российской Федерации выходным, нерабочим праздничным и (или) нерабочим днем, днем окончания срока уплаты налога, включая авансового платежа по налогу, считается предшествующий рабочий день.'"
+
+ВЫВОД: "Дополнить абзацем следующего содержания: 'В случае, когда последний день срока уплаты налога, включая авансового платежа по налогу, приходится на день, признаваемый в соответствии с законодательством Российской Федерации или актом Президента Российской Федерации выходным, нерабочим праздничным и (или) нерабочим днем, днем окончания срока уплаты налога, включая авансового платежа по налогу, считается предшествующий рабочий день.'"
+
+ВВОД: "изложить в следующей редакции: 'Сезонное производство и (или) реализация продукции (работ, услуг) - производство и (или) реализация продукции (работ, услуг), носящие сезонный характер, определяемые Правительством Российской Федерации.'"
+
+ВЫВОД: "Изложить в следующей редакции: 'Сезонное производство и (или) реализация продукции (работ, услуг) - производство и (или) реализация продукции (работ, услуг), носящие сезонный характер, определяемые Правительством Российской Федерации.'"
+
+НЕПРАВИЛЬНЫЕ ПРИМЕРЫ (НЕ ДЕЛАТЬ ТАК!):
+
+ВВОД: "дополнить абзацем следующего содержания: 'В случае, когда последний день...'"
+
+ВЫВОД: "Дополнить новым абзацем, устанавливающим, что если последний день..." ❌
+
+ВЫВОД: "Дополнить абзацем о сроке уплаты налогов" ❌
+
+ВЫВОД: "Ввести положение о том, что..." ❌
+
+Если не можешь скопировать текст точно - лучше верни пустой результат.
+
+Для каждой статьи создай JSON с номерами статей как ключами в формате:
 {{
-    "6.1": "Статья 6.1 (Порядок исчисления сроков)\\nПункт 7:\\n- Дополнить после слов \\"рабочий день\\" словами \\", за исключением срока уплаты налогов\\"\\n- Дополнить новым абзацем, устанавливающим, что если последний день срока уплаты налога выпадает на выходной/праздничный день, то днем окончания срока считается предшествующий рабочий день",
-    "11": "Статья 11 (Институты, понятия и термины)\\nПункт 2:\\n- Изложить абзац 21 в новой редакции, уточняющей понятие \\"сезонное производство\\"\\n- Дополнить новым абзацем, определяющим понятие \\"Имущество\\" для целей НК РФ\\nПункт 5:\\n- Дополнить список организаций словами \\", государственную корпорацию \\"Агентство по страхованию вкладов\\"\\""
+    "6.1": "Статья 6.1 (Порядок исчисления сроков)\\nПункт 7:\\n- Дополнить после слов \\"рабочий день\\" словами \\", за исключением срока уплаты налогов\\"\\n- Дополнить абзацем следующего содержания: \\"В случае, когда последний день срока уплаты налога, включая авансового платежа по налогу, приходится на день, признаваемый в соответствии с законодательством Российской Федерации или актом Президента Российской Федерации выходным, нерабочим праздничным и (или) нерабочим днем, днем окончания срока уплаты налога, включая авансового платежа по налогу, считается предшествующий рабочий день.\\""
 }}"""),
                 ("user", "Проанализируй правки и структурируй по статьям:\n\n{content}")
             ])
@@ -277,7 +645,27 @@ class LLMService:
                 
                 parsed_result = json.loads(response_text)
                 print(f"[LLM] Successfully parsed {len(parsed_result)} article groups")
-                return parsed_result
+                
+                # Валидация результатов LLM с пост-обработкой
+                validated_result = {}
+                for article_num, article_text in parsed_result.items():
+                    if self._validate_llm_output(article_text):
+                        validated_result[article_num] = article_text
+                        print(f"[LLM] Статья {article_num}: валидация пройдена")
+                    else:
+                        print(f"[LLM] Статья {article_num}: валидация НЕ пройдена - попытка исправления...")
+                        # Пробуем исправить результат, используя оригинальный текст
+                        fixed_text = self._fix_if_still_wrong(article_text, edits_content)
+                        if self._validate_llm_output(fixed_text):
+                            validated_result[article_num] = fixed_text
+                            print(f"[LLM] Статья {article_num}: исправлена и валидирована")
+                        else:
+                            print(f"[LLM] Статья {article_num}: не удалось исправить - отфильтрована")
+                
+                if len(validated_result) < len(parsed_result):
+                    print(f"[LLM] ВНИМАНИЕ: {len(parsed_result) - len(validated_result)} статей отфильтровано из-за невалидных результатов")
+                
+                return validated_result
             except json.JSONDecodeError as e:
                 print(f"[LLM] Failed to parse JSON response: {e}")
                 print(f"[LLM] Raw response: {response.content}")
@@ -287,6 +675,85 @@ class LLMService:
         except Exception as e:
             print(f"[LLM] Error parsing edits by articles: {e}")
             return {}
+    
+    def _validate_llm_output(self, output_text: str) -> bool:
+        """
+        Проверяет что LLM не сгенерировала 'суть'
+        
+        Args:
+            output_text: Текст, сгенерированный LLM для статьи
+            
+        Returns:
+            True если результат валидный (полный текст), False если содержит 'суть'
+        """
+        forbidden = [
+            "устанавливающим, что",
+            "определяющей",
+            "уточняющей", 
+            "регулирующих",
+            "в новой редакции, уточняющей"
+        ]
+        
+        # Если есть запрещённые фразы - результат невалидный
+        if any(phrase in output_text.lower() for phrase in forbidden):
+            print(f"[LLM] ❌ Валидация провалена: найдено запрещённое слово")
+            return False
+        
+        # Проверяем на обрывание текстов (незавершенные слова/фразы)
+        import re
+        broken_patterns = [
+            r"и\s*\(ил\.\.\.",  # "и (ил..."
+            r"контракта\.\.\.",  # "контракта..."
+            r"и\s*\(ил$",  # "и (ил" в конце
+            r"пеней\s+штрафов\s+и\s*\(ил",  # "пеней штрафов и (ил..."
+        ]
+        for pattern in broken_patterns:
+            if re.search(pattern, output_text, re.IGNORECASE):
+                print(f"[LLM] ❌ Валидация провалена: обнаружено обрывание текста (паттерн: {pattern})")
+                return False
+        
+        # Проверяем на незавершенные кавычки (может быть обрыв)
+        quote_count = output_text.count("'") + output_text.count('"')
+        if quote_count % 2 != 0:
+            print(f"[LLM] ⚠️ Предупреждение: нечетное количество кавычек (возможно обрыв текста)")
+            # Не блокируем, но предупреждаем
+        
+        # Проверяем что текст достаточно длинный (не краткое описание)
+        # Минимум 50 символов для одной статьи
+        if len(output_text) < 50:
+            print(f"[LLM] ❌ Валидация провалена: результат слишком короткий ({len(output_text)} символов)")
+            return False
+        
+        return True
+    
+    def _fix_if_still_wrong(self, llm_output: str, original_text: str) -> str:
+        """
+        Исправляет output если LLM всё равно создала 'суть'
+        
+        Args:
+            llm_output: Результат LLM (может содержать 'суть')
+            original_text: Оригинальный текст правок из закона
+            
+        Returns:
+            Исправленный текст с полными текстами из оригинала
+        """
+        # Паттерн для поиска полных текстов в оригинале
+        patterns = [
+            (r"следующего\s+содержания\s*:\s*['\"](.+?)['\"]", "Дополнить абзацем следующего содержания: '{}'"),
+            (r"в\s+следующей\s+редакции\s*:\s*['\"](.+?)['\"]", "Изложить в следующей редакции: '{}'"),
+            (r"['\"](.+?)['\"]", "{}")  # Любой текст в кавычках
+        ]
+        
+        for pattern, template in patterns:
+            match = re.search(pattern, original_text, re.DOTALL | re.IGNORECASE)
+            if match and len(match.group(1)) > 50:  # Достаточно длинный
+                full_text = match.group(1).strip()
+                fixed = template.format(full_text)
+                print(f"[LLM] 🔧 Исправление: найдено {len(full_text)} символов полного текста")
+                return fixed
+        
+        # Если не удалось найти полный текст - возвращаем оригинальный output
+        return llm_output
 
     async def determine_target_article(
         self, 

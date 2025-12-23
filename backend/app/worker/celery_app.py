@@ -16,6 +16,12 @@ celery_app = Celery(
     include=["worker.tasks"]
 )
 
+# Явно импортируем задачи для регистрации
+try:
+    from worker import tasks  # noqa: F401
+except ImportError as e:
+    print(f"[Celery] Warning: Could not import tasks: {e}")
+
 # Use 'solo' pool on Windows (prefork doesn't work well on Windows)
 # Use 'prefork' on Linux/Unix for better performance
 worker_pool = 'solo' if platform.system() == 'Windows' else 'prefork'

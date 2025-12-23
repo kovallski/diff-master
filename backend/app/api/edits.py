@@ -322,7 +322,8 @@ async def start_phase2(
     # Start Celery task
     task = phase2_apply_edits.delay(
         workspace_file_id=request.workspace_file_id,
-        user_id=str(get_user_id())
+        user_id=str(get_user_id()),
+        force_reapply=request.force_reapply
     )
     
     # Audit log

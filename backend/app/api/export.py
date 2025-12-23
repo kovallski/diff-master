@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Optional
@@ -84,8 +84,8 @@ async def export_text(
 
 @router.post("/export/excel")
 async def export_excel(
-    snapshot_id: Optional[int] = None,
-    workspace_file_id: Optional[int] = None,
+    snapshot_id: Optional[int] = Query(None),
+    workspace_file_id: Optional[int] = Query(None),
     session: AsyncSession = Depends(get_async_session)
 ):
     """
@@ -98,37 +98,43 @@ async def export_excel(
             detail="Either snapshot_id or workspace_file_id must be provided"
         )
     
-    export_service = ExportService(session)
-    
-    # Generate Excel file
-    excel_bytes = await export_service.export_as_excel(
-        snapshot_id=snapshot_id,
-        workspace_file_id=workspace_file_id,
-        user_id=get_user_id()
-    )
-    
-    # Save report record
-    excel_report = ExcelReport(
-        user_id=get_user_id(),
-        snapshot_id=snapshot_id,
-        file_path=f"report_{snapshot_id or workspace_file_id}.xlsx"
-    )
-    session.add(excel_report)
-    
-    # Audit log
-    await AuditService.log_action(
-        session, get_user_id(), AuditAction.export_excel,
-        entity_type="snapshot" if snapshot_id else "workspace_file",
-        entity_id=snapshot_id or workspace_file_id,
-        metadata={"report_id": excel_report.id}
-    )
-    await session.commit()
-    
-    return Response(
-        content=excel_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f"attachment; filename=changes_report_{snapshot_id or workspace_file_id}.xlsx"
-        }
-    )
+    try:
+        export_service = ExportService(session)
+        
+        # Generate Excel file
+        excel_bytes = await export_service.export_as_excel(
+            snapshot_id=snapshot_id,
+            workspace_file_id=workspace_file_id,
+            user_id=get_user_id()
+        )
+        
+        # Save report record
+        excel_report = ExcelReport(
+            user_id=get_user_id(),
+            snapshot_id=snapshot_id,
+            file_path=f"report_{snapshot_id or workspace_file_id}.xlsx"
+        )
+        session.add(excel_report)
+        
+        # Audit log
+        await AuditService.log_action(
+            session, get_user_id(), AuditAction.export_excel,
+            entity_type="snapshot" if snapshot_id else "workspace_file",
+            entity_id=snapshot_id or workspace_file_id,
+            metadata={"report_id": excel_report.id}
+        )
+        await session.commit()
+        
+        return Response(
+            content=excel_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename=changes_report_{snapshot_id or workspace_file_id}.xlsx"
+            }
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        await session.rollback()
+        raise HTTPException(status_code=500, detail=f"Error exporting Excel: {str(e)}")
 
