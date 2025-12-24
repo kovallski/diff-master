@@ -123,6 +123,7 @@ class Settings(BaseSettings):
         "case_sensitive": True,
         # Read from environment variables (os.environ) which are loaded by load_dotenv
         "env_ignore_empty": False,
+        "extra": "ignore",  # Ignore extra fields from .env that are not in Settings
     }
 
 
